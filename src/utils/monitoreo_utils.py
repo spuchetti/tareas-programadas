@@ -458,19 +458,52 @@ def leer_hoja_xlsx(fh, nombre_hoja, fila_inicio, col_fin=None):
 # una operación de edición, no de creación. Con esto evitamos también el
 # viejo patrón de "borrar y volver a subir una copia nueva" en cada corrida.
 
+def _metadata_hojas_snapshot(sheets_svc, spreadsheet_id, descripcion):
+    return ejecutar_con_reintentos_sheets(
+        sheets_svc.spreadsheets().get(
+            spreadsheetId=spreadsheet_id,
+            fields="sheets(properties(sheetId,title),merges)",
+        ),
+        descripcion,
+    )
+
+
+def _buscar_hoja_snapshot(meta, nombre_hoja):
+    """
+    Devuelve la hoja del snapshot cuyo título coincide con `nombre_hoja`.
+    Primero prueba igualdad exacta y, si no hay, la misma normalización
+    que usa la lectura (mayúsculas, º/°, espacios). Así la escritura cae
+    en la misma pestaña que se leyó.
+    """
+    hojas = meta.get("sheets", [])
+    for hoja in hojas:
+        if hoja.get("properties", {}).get("title") == nombre_hoja:
+            return hoja
+    objetivo = _normalizar_nombre_hoja(nombre_hoja)
+    for hoja in hojas:
+        titulo = hoja.get("properties", {}).get("title", "")
+        if _normalizar_nombre_hoja(titulo) == objetivo:
+            return hoja
+    return None
+
+
 def asegurar_hoja_snapshot(sheets_svc, spreadsheet_id, nombre_hoja):
     """
     Verifica que exista una pestaña con ese nombre dentro del snapshot; si
     no existe, la crea (agregar una pestaña a un Sheet existente es edición
     de contenido, no creación de archivo — la Service Account puede hacerlo).
+
+    Devuelve (titulo_real, sheet_id, merges).
     """
-    meta = ejecutar_con_reintentos_sheets(
-        sheets_svc.spreadsheets().get(spreadsheetId=spreadsheet_id),
+    meta = _metadata_hojas_snapshot(
+        sheets_svc, spreadsheet_id,
         f"leer metadata del snapshot {spreadsheet_id} (asegurar_hoja_snapshot)",
     )
-    hojas = [s["properties"]["title"] for s in meta.get("sheets", [])]
-    if nombre_hoja in hojas:
-        return
+    hoja = _buscar_hoja_snapshot(meta, nombre_hoja)
+    if hoja:
+        props = hoja["properties"]
+        return props["title"], props["sheetId"], hoja.get("merges") or []
+
     ejecutar_con_reintentos_sheets(
         sheets_svc.spreadsheets().batchUpdate(
             spreadsheetId=spreadsheet_id,
@@ -478,13 +511,48 @@ def asegurar_hoja_snapshot(sheets_svc, spreadsheet_id, nombre_hoja):
         ),
         f"crear pestaña '{nombre_hoja}' en snapshot {spreadsheet_id}",
     )
+    meta = _metadata_hojas_snapshot(
+        sheets_svc, spreadsheet_id,
+        f"releer metadata del snapshot {spreadsheet_id} tras crear '{nombre_hoja}'",
+    )
+    hoja = _buscar_hoja_snapshot(meta, nombre_hoja)
+    if not hoja:
+        raise RuntimeError(
+            f"No se encontró la pestaña '{nombre_hoja}' en el snapshot {spreadsheet_id} "
+            f"después de intentar crearla"
+        )
+    props = hoja["properties"]
+    return props["title"], props["sheetId"], hoja.get("merges") or []
+
+
+def descombinar_hoja_snapshot(sheets_svc, spreadsheet_id, nombre_hoja, merges):
+    """
+    Deshace las celdas combinadas de una pestaña del snapshot.
+
+    values().clear borra valores, no combinaciones. Si una fila de datos
+    cae sobre un merge heredado de la plantilla (caso real COPNAF
+    noviembre 2026: H206:H207 e I206:I207), la escritura de la fila
+    inferior se ignora y la lectura siguiente vuelve a ver esas celdas
+    vacías. El monitoreo interpreta eso como un cambio todos los días.
+    """
+    if not merges:
+        return
+    requests = [{"unmergeCells": {"range": rango}} for rango in merges]
+    ejecutar_con_reintentos_sheets(
+        sheets_svc.spreadsheets().batchUpdate(
+            spreadsheetId=spreadsheet_id,
+            body={"requests": requests},
+        ),
+        f"descombinar celdas de '{nombre_hoja}' en snapshot {spreadsheet_id}",
+    )
 
 
 def actualizar_snapshot_hoja(sheets_svc, spreadsheet_id, nombre_hoja, filas, fila_inicio=1, col_fin=None):
     """
     Sobrescribe el contenido de una pestaña del snapshot con `filas`
-    (lista de listas). Primero limpia el rango completo y después escribe
-    los valores nuevos, para no dejar residuos de filas que ya no existen.
+    (lista de listas). Primero descombina, después limpia el rango
+    completo y escribe los valores nuevos, para no dejar residuos de
+    filas que ya no existen ni merges que tapen celdas de datos.
 
     IMPORTANTE: `filas` son SOLO datos (sin las filas de encabezado/metadata
     que tiene el .xlsx original en las filas 1..fila_inicio-1). Si se
@@ -501,26 +569,29 @@ def actualizar_snapshot_hoja(sheets_svc, spreadsheet_id, nombre_hoja, filas, fil
     col_fin = col_fin or CONFIG["COL_FIN"]
     ultima_col = _letra_columna(col_fin)
 
-    asegurar_hoja_snapshot(sheets_svc, spreadsheet_id, nombre_hoja)
+    titulo_real, _sheet_id, merges = asegurar_hoja_snapshot(
+        sheets_svc, spreadsheet_id, nombre_hoja
+    )
+    descombinar_hoja_snapshot(sheets_svc, spreadsheet_id, titulo_real, merges)
 
     ejecutar_con_reintentos_sheets(
         sheets_svc.spreadsheets().values().clear(
             spreadsheetId=spreadsheet_id,
-            range=f"'{nombre_hoja}'!A1:{ultima_col}200000",
+            range=f"'{titulo_real}'!A1:{ultima_col}200000",
             body={},
         ),
-        f"limpiar pestaña '{nombre_hoja}' del snapshot {spreadsheet_id}",
+        f"limpiar pestaña '{titulo_real}' del snapshot {spreadsheet_id}",
     )
 
     if filas:
         ejecutar_con_reintentos_sheets(
             sheets_svc.spreadsheets().values().update(
                 spreadsheetId=spreadsheet_id,
-                range=f"'{nombre_hoja}'!A{fila_inicio}",
+                range=f"'{titulo_real}'!A{fila_inicio}",
                 valueInputOption="RAW",
                 body={"values": filas},
             ),
-            f"escribir pestaña '{nombre_hoja}' del snapshot {spreadsheet_id}",
+            f"escribir pestaña '{titulo_real}' del snapshot {spreadsheet_id}",
         )
 
 
