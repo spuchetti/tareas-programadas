@@ -908,7 +908,7 @@ CONCEPTOS_SIT_REVISTA = {
     "PENSION": "PENSIONADO",
     "PENSIONADA": "PENSIONADO",
     "PENSION - (75%)": "PENSIONADO",
-    "MEDIA PENSION -  (75%)": "PENSIONADO",
+    "MEDIA PENSION - (75%)": "PENSIONADO",
 
     # --- ACTIVO (personal de planta de la propia caja, no jubilado/pensionado) ---
     "ACTIVO": "ACTIVO",
