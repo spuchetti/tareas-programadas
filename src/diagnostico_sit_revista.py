@@ -46,8 +46,10 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from utils.drive_utils import inicializar_drive, obtener_archivos, descargar_archivo
 from utils.config_drive import FOLDER_REPARTICIONES_ID_MONITOREO
-from utils.monitoreo_utils import leer_hoja_xlsx, CONFIG, HOJAS_ORDEN, COL_SIT_REVISTA, CONCEPTOS_SIT_REVISTA
-from utils.excel_utils import normalizar_texto
+from utils.monitoreo_utils import (
+    leer_hoja_xlsx, CONFIG, HOJAS_ORDEN, COL_SIT_REVISTA,
+    CONCEPTOS_SIT_REVISTA, normalizar_texto,
+)
 
 
 def _calcular_clave_normalizada(val_str):
